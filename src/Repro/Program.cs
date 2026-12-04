@@ -2,8 +2,7 @@ using System.Globalization;
 using Microsoft.Maui.Controls;
 using Microsoft.Maui.Controls.Internals;
 
-// Usage: dotnet run -c Release --project src/Repro -- bug|control|fix
-// Every leg prints "C24 REPRO RESULT leg=<leg> ok=<True|False> ..." and exits 0 only when ok=True.
+// Usage: dotnet run -c Release --project src/Repro -- bug|control|workaround
 var leg = args.Length > 0 ? args[0] : string.Empty;
 
 var scenarios = leg switch
@@ -13,17 +12,21 @@ var scenarios = leg switch
 	// Same bindings, but ConverterCulture equals CurrentCulture, so nothing to ignore. Asserts the explicit culture.
 	"control" => new[] { new Scenario("de-DE", "de-DE", Mode.StringFormat), new Scenario("en-US", "en-US", Mode.StringFormat) },
 	// Same trigger as bug, but the converter formats with the culture it receives instead of StringFormat.
-	"fix" => new[] { new Scenario("en-US", "de-DE", Mode.ConverterFormats), new Scenario("tr-TR", "en-US", Mode.ConverterFormats) },
+	"workaround" => new[] { new Scenario("en-US", "de-DE", Mode.ConverterFormats), new Scenario("tr-TR", "en-US", Mode.ConverterFormats) },
 	_ => null
 };
 
 if (scenarios is null)
 {
-	Console.Error.WriteLine("Usage: Repro bug|control|fix");
+	Console.Error.WriteLine("Usage: Repro bug|control|workaround");
 	return 2;
 }
 
+var mauiVersion = typeof(Binding).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+	.Cast<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion.Split('+')[0] ?? "unknown";
+
 var allMatchExpectation = true;
+var summaryRows = new List<string>();
 foreach (var scenario in scenarios)
 {
 	CultureInfo.CurrentCulture = new CultureInfo(scenario.Current);
@@ -36,30 +39,65 @@ foreach (var scenario in scenarios)
 	var currentSingle = string.Format(CultureInfo.CurrentCulture, "{0:N1}", 1234.5);
 	var currentMulti = string.Format(CultureInfo.CurrentCulture, "{0:N1} / {1:N2}", 1234.5, 2.25);
 	var cultureMismatch = scenario.Current != scenario.ConverterCulture;
+	var isStringFormatMode = scenario.Mode == Mode.StringFormat;
 
-	var observed = scenario.Mode == Mode.StringFormat
+	var observed = isStringFormatMode
 		? ObserveStringFormatBindings(viewModel, converterCulture)
 		: ObserveConverterFormattedBindings(viewModel, converterCulture);
 
-	var (singleOk, multiOk) = leg == "bug"
-		? (observed.Binding == currentSingle && observed.Typed == currentSingle && observed.ConverterPlusFormat == currentSingle && observed.Multi == currentMulti,
-			observed.Binding != expectedSingle && observed.Typed != expectedSingle && observed.ConverterPlusFormat != expectedSingle && observed.Multi != expectedMulti)
-		: (observed.Binding == expectedSingle && observed.Typed == expectedSingle && observed.ConverterPlusFormat == expectedSingle && observed.Multi == expectedMulti,
-			observed.ConverterReceived == converterCulture.Name);
+	var kinds = new List<(string Name, string Observed, string Expected, string CurrentCultureText)>
+	{
+		(isStringFormatMode ? "Binding + StringFormat" : "Binding + converter", observed.Binding, expectedSingle, currentSingle),
+		(isStringFormatMode ? "TypedBinding + StringFormat" : "TypedBinding + converter", observed.Typed, expectedSingle, currentSingle),
+		(isStringFormatMode ? "MultiBinding + StringFormat" : "MultiBinding + converter", observed.Multi, expectedMulti, currentMulti)
+	};
+	if (isStringFormatMode)
+	{
+		kinds.Insert(2, ("Binding + converter + StringFormat", observed.ConverterPlusFormat, expectedSingle, currentSingle));
+	}
 
-	var scenarioOk = cultureMismatch == (leg != "control") && singleOk && multiOk && observed.ConverterReceived == converterCulture.Name;
+	var kindsMatch = kinds.All(kind => leg == "bug"
+		? kind.Observed == kind.CurrentCultureText && kind.Observed != kind.Expected
+		: kind.Observed == kind.Expected);
+	var scenarioOk = cultureMismatch == (leg != "control") && kindsMatch && observed.ConverterReceived == converterCulture.Name;
 	allMatchExpectation &= scenarioOk;
 
-	Console.WriteLine($"--- CurrentCulture={scenario.Current} ConverterCulture={scenario.ConverterCulture} expected='{expectedSingle}' / '{expectedMulti}'");
-	Console.WriteLine($"Binding StringFormat:            '{observed.Binding}'");
-	Console.WriteLine($"Converter + StringFormat (fix leg: converter only): '{observed.ConverterPlusFormat}' (converter received {observed.ConverterReceived})");
-	Console.WriteLine($"MultiBinding StringFormat:       '{observed.Multi}'");
-	Console.WriteLine($"TypedBinding StringFormat:       '{observed.Typed}'");
+	Console.WriteLine($"--- CurrentCulture={scenario.Current} ConverterCulture={scenario.ConverterCulture} (converter received {observed.ConverterReceived})");
+	foreach (var kind in kinds)
+	{
+		Console.WriteLine($"{kind.Name}: observed '{kind.Observed}', expected (ConverterCulture) '{kind.Expected}', CurrentCulture would give '{kind.CurrentCultureText}'");
+		summaryRows.Add($"| {scenario.Current} | {scenario.ConverterCulture} | {kind.Name} | `{kind.Expected}` | `{kind.CurrentCultureText}` | `{kind.Observed}` |");
+	}
 	Console.WriteLine($"scenario ok={scenarioOk}");
 }
 
 Console.WriteLine($"C24 REPRO RESULT leg={leg} ok={allMatchExpectation} scenarios={scenarios.Length}");
+WriteSummary(leg, mauiVersion, allMatchExpectation, summaryRows);
 return allMatchExpectation ? 0 : 1;
+
+static void WriteSummary(string leg, string mauiVersion, bool ok, List<string> rows)
+{
+	var verdict = (leg, ok) switch
+	{
+		("bug", true) => $"PASS: bug reproduced on Microsoft.Maui.Controls.Core {mauiVersion}: StringFormat output matches CurrentCulture and differs from ConverterCulture.",
+		("control", true) => $"PASS: clean on Microsoft.Maui.Controls.Core {mauiVersion}: with ConverterCulture equal to CurrentCulture the output matches ConverterCulture.",
+		("workaround", true) => $"PASS: workaround clean on Microsoft.Maui.Controls.Core {mauiVersion}: a converter that formats with its culture argument matches ConverterCulture.",
+		("bug", false) => $"FAIL: bug NOT reproduced on Microsoft.Maui.Controls.Core {mauiVersion}: StringFormat may now honor ConverterCulture.",
+		_ => $"FAIL: {leg} leg is not clean on Microsoft.Maui.Controls.Core {mauiVersion}."
+	};
+	var lines = new List<string>
+	{
+		$"### {leg} leg",
+		string.Empty,
+		$"**{verdict}**",
+		string.Empty,
+		"| CurrentCulture | ConverterCulture | Binding kind | Expected (ConverterCulture) | CurrentCulture output | Observed |",
+		"|---|---|---|---|---|---|"
+	};
+	lines.AddRange(rows);
+	Directory.CreateDirectory("results");
+	File.WriteAllLines(Path.Combine("results", $"{leg}.md"), lines);
+}
 
 static Observed ObserveStringFormatBindings(ViewModel viewModel, CultureInfo converterCulture)
 {
@@ -104,7 +142,7 @@ static Observed ObserveConverterFormattedBindings(ViewModel viewModel, CultureIn
 	var typed = new Label { BindingContext = viewModel };
 	typed.SetBinding(Label.TextProperty, typedBinding);
 
-	return new Observed(plain.Text, plain.Text, multi.Text, typed.Text, plainConverter.Received?.Name);
+	return new Observed(plain.Text, null, multi.Text, typed.Text, plainConverter.Received?.Name);
 }
 
 enum Mode { StringFormat, ConverterFormats }

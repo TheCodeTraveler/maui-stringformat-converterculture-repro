@@ -10,9 +10,9 @@ Upstream issue: (to be filed)
 Managed, no device or workload (needs the .NET 11.0.100 SDK):
 
 ```
-dotnet run -c Release --project src/Repro -- bug      # exit 0: StringFormat uses CurrentCulture
-dotnet run -c Release --project src/Repro -- control  # exit 0: same bindings, ConverterCulture == CurrentCulture
-dotnet run -c Release --project src/Repro -- fix      # exit 0: a culture-aware converter honors ConverterCulture
+dotnet run -c Release --project src/Repro -- bug         # exit 0: StringFormat uses CurrentCulture
+dotnet run -c Release --project src/Repro -- control     # exit 0: same bindings, ConverterCulture == CurrentCulture
+dotnet run -c Release --project src/Repro -- workaround  # exit 0: a culture-aware converter honors ConverterCulture
 ```
 
 ## Observed vs expected
@@ -33,16 +33,16 @@ The feature was requested for exactly this case: xamarin/Xamarin.Forms#12181 has
 
 ## Legs
 
-[`.github/workflows/repro.yml`](.github/workflows/repro.yml) is green only when the bug leg shows the bug AND the control and fix legs are clean. Each leg prints `C24 REPRO RESULT leg=<leg> ok=<bool>`; a missing marker fails the leg. Each OS writes an expected-vs-observed table to the job summary.
+[`.github/workflows/repro.yml`](.github/workflows/repro.yml) is green only when the bug leg shows the bug AND the control and workaround legs are clean. Each leg also writes a verdict and a per-binding expected-vs-observed table (`results/<leg>.md`) to the job summary. Each leg prints `C24 REPRO RESULT leg=<leg> ok=<bool>`; a missing marker fails the leg. 
 
 | Leg | Role | Proves |
 |---|---|---|
 | `bug` | bug | `Binding`, `TypedBinding`, `Binding`+converter and `MultiBinding` format with `CurrentCulture` and not with `ConverterCulture`, for en-US/de-DE and tr-TR/en-US |
 | `control` | control | identical bindings with `ConverterCulture` equal to `CurrentCulture` (de-DE/de-DE, en-US/en-US) give the expected output, so only the culture mismatch triggers the bug |
-| `fix` | workaround | a converter that calls `string.Format(culture, ...)` with its `culture` argument, and no `StringFormat`, honors `ConverterCulture`. This is a per-binding workaround, not a general fix |
+| `workaround` | workaround | a converter that calls `string.Format(culture, ...)` with its `culture` argument, and no `StringFormat`, honors `ConverterCulture`. This is a per-binding workaround, not a general fix |
 
 ## Root cause and recommended fix
 
 - `BindingBase.TryFormat` (`BindingBase.cs`) calls `string.Format(format, arg0)` and `string.Format(format, args)`, which use `CurrentCulture`. `Binding.GetSourceValue`, `TypedBinding` and `MultiBinding` pass `ConverterCulture` only to the converter.
-- Fix: give `TryFormat` an `IFormatProvider` and pass `ConverterCulture ?? CultureInfo.CurrentCulture`. An unset `ConverterCulture` keeps today's behavior, so it is not breaking. Update the `ConverterCulture` XML docs.
+- Fix: give `TryFormat` an `IFormatProvider` and pass the explicitly set culture, `_converterCulture ?? CultureInfo.CurrentCulture` (`TypedBindingBase` already exposes it as `ConverterCultureValue`). The public `ConverterCulture` getter can't be used: it falls back to `CurrentUICulture` and never returns null, so every `StringFormat` binding without a `ConverterCulture` would change culture. With the explicit field, only bindings that set `ConverterCulture` change, and unset ones keep today's `CurrentCulture` behavior. Update the `ConverterCulture` XML docs.
 - Optionally pass an explicit `ConverterCulture` to the implicit string conversion too (`BindingExpressionHelper`, `BindableProperty`), as WPF does.

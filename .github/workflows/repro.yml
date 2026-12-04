@@ -35,42 +35,52 @@ jobs:
                     global-json-file: global.json
 
             -   name: Restore and Build the repro
+                id: build
                 shell: bash
                 run: dotnet build src/Repro/Repro.csproj -c Release
 
             -   name: Run the bug leg (StringFormat must ignore ConverterCulture)
+                if: ${{ !cancelled() && steps.build.outcome == 'success' }}
                 shell: bash
                 run: dotnet run --no-build -c Release --project src/Repro -- bug 2>&1 | tee repro-bug.log
 
             -   name: Run the control leg (ConverterCulture equals CurrentCulture, must be clean)
+                if: ${{ !cancelled() && steps.build.outcome == 'success' }}
                 shell: bash
                 run: dotnet run --no-build -c Release --project src/Repro -- control 2>&1 | tee repro-control.log
 
-            -   name: Run the fix leg (a converter that formats with its culture must honor ConverterCulture)
+            -   name: Run the workaround leg (a converter that formats with its culture must honor ConverterCulture)
+                if: ${{ !cancelled() && steps.build.outcome == 'success' }}
                 shell: bash
-                run: dotnet run --no-build -c Release --project src/Repro -- fix 2>&1 | tee repro-fix.log
+                run: dotnet run --no-build -c Release --project src/Repro -- workaround 2>&1 | tee repro-workaround.log
 
             -   name: Assert every leg and write the summary
                 if: always()
                 shell: bash
                 run: |
                     {
-                        echo "## ${{ matrix.os }}: StringFormat vs ConverterCulture (MAUI Controls 11.0.10, no device)"
+                        echo "## ${{ matrix.os }}: StringFormat vs ConverterCulture (no device)"
                         echo
-                        echo '| Leg | Expected | Observed | Result |'
-                        echo '|---|---|---|---|'
+                        echo 'The workflow is green only when the bug leg reproduces the bug and the control and workaround legs are clean.'
+                        echo
                     } >> "$GITHUB_STEP_SUMMARY"
                     failed=0
-                    for leg in bug control fix; do
-                        file="repro-$leg.log"
-                        case $leg in
-                            bug) expected='StringFormat uses CurrentCulture, not ConverterCulture (all 4 binding kinds, 2 culture pairs)' ;;
-                            control) expected='ConverterCulture equals CurrentCulture: output matches ConverterCulture' ;;
-                            *) expected='converter formatting with its culture argument matches ConverterCulture' ;;
-                        esac
-                        if grep -q "C24 REPRO RESULT leg=$leg ok=True scenarios=2" "$file" 2>/dev/null; then result=PASS; else result=FAIL; failed=1; fi
-                        observed=$(grep -m1 "^Binding StringFormat:\|^Converter + StringFormat" "$file" 2>/dev/null | tr -s ' ' || true)
-                        echo "| $leg | $expected | ${observed:-no marker: the repro did not run} | $result |" >> "$GITHUB_STEP_SUMMARY"
+                    for leg in bug control workaround; do
+                        if grep -q "C24 REPRO RESULT leg=$leg ok=True scenarios=2" "repro-$leg.log" 2>/dev/null; then
+                            tr -d '\r' < "results/$leg.md" >> "$GITHUB_STEP_SUMMARY"
+                        else
+                            failed=1
+                            {
+                                echo "### $leg leg"
+                                echo
+                                echo "**FAIL: $leg leg did not report ok=True (see the uploaded log).**"
+                                if [ -f "results/$leg.md" ]; then
+                                    echo
+                                    tr -d '\r' < "results/$leg.md" | tail -n +3
+                                fi
+                            } >> "$GITHUB_STEP_SUMMARY"
+                        fi
+                        echo >> "$GITHUB_STEP_SUMMARY"
                     done
                     exit $failed
 
@@ -79,5 +89,7 @@ jobs:
                 uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
                 with:
                     name: results-${{ matrix.os }}
-                    path: repro-*.log
+                    path: |
+                        repro-*.log
+                        results/*.md
                     if-no-files-found: error
