@@ -2,8 +2,8 @@
 
 `Binding.StringFormat`, `TypedBinding.StringFormat` and `MultiBinding.StringFormat` ignore `ConverterCulture` and format with `CultureInfo.CurrentCulture`, so `{Binding Value, StringFormat='{0:N1}', ConverterCulture=de-DE}` shows `1,234.5` on an en-US device. In WPF, which MAUI copied `ConverterCulture` from, `StringFormat` honors it.
 
-CI: (run link added after the first run)
-Upstream issue: (to be filed)
+CI: [proving run](https://github.com/TheCodeTraveler/maui-stringformat-converterculture-repro/actions/runs/47264038911)
+Upstream issue: dotnet/maui#41246
 
 ## Reproduce locally
 
